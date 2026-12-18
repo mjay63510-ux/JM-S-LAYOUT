@@ -1,0 +1,6 @@
+{
+  "name": "JM's Layout and Printing Services",
+  "description": "Online ordering, design upload, GCash PayMongo checkout, order tracking, and admin management platform for JM's Layout and Printing Services.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
