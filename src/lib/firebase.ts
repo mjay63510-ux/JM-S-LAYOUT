@@ -1,5 +1,12 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
+import {
+  getAuth,
+  getRedirectResult,
+  GoogleAuthProvider,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+} from 'firebase/auth';
 import {
   getFirestore,
   doc,
@@ -10,11 +17,86 @@ import firebaseConfig from '../../firebase-applet-config.json';
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
+export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
 export const googleAuthProvider = new GoogleAuthProvider();
 googleAuthProvider.setCustomParameters({ prompt: 'select_account' });
 
 export const signInWithGoogle = () => signInWithPopup(auth, googleAuthProvider);
+export const signInWithGoogleRedirect = () => signInWithRedirect(auth, googleAuthProvider);
 export const logOut = () => signOut(auth);
+
+export async function consumeRedirectSignInResult() {
+  return getRedirectResult(auth);
+}
+
+export interface ParsedAuthError {
+  code: string;
+  message: string;
+  needsAuthorizedDomain: boolean;
+  needsRedirectFallback: boolean;
+  hostname: string;
+}
+
+export function formatFirebaseAuthError(error: unknown): ParsedAuthError {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '')
+      : '';
+  const rawMessage = error instanceof Error ? error.message : String(error || 'Sign-in failed.');
+  const hostname = typeof window !== 'undefined' ? window.location.hostname : '';
+
+  if (code === 'auth/unauthorized-domain') {
+    return {
+      code,
+      hostname,
+      needsAuthorizedDomain: true,
+      needsRedirectFallback: false,
+      message: `This deployed domain (${hostname || 'current host'}) is not yet added to Firebase Authentication → Authorized domains.`,
+    };
+  }
+
+  if (
+    code === 'auth/popup-blocked' ||
+    code === 'auth/operation-not-supported-in-this-environment'
+  ) {
+    return {
+      code,
+      hostname,
+      needsAuthorizedDomain: false,
+      needsRedirectFallback: true,
+      message:
+        'Your browser blocked the Google sign-in popup window. Click "Sign in via Redirect" below or allow popups for this site.',
+    };
+  }
+
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    return {
+      code,
+      hostname,
+      needsAuthorizedDomain: false,
+      needsRedirectFallback: true,
+      message: 'Google sign-in popup was closed before finishing. Please try again or use Redirect Sign-In.',
+    };
+  }
+
+  if (code === 'auth/network-request-failed') {
+    return {
+      code,
+      hostname,
+      needsAuthorizedDomain: false,
+      needsRedirectFallback: false,
+      message: 'Network error while contacting Google Sign-In. Please check your connection and try again.',
+    };
+  }
+
+  return {
+    code,
+    hostname,
+    needsAuthorizedDomain: false,
+    needsRedirectFallback: false,
+    message: rawMessage,
+  };
+}
 
 export async function testConnection(): Promise<void> {
   try {

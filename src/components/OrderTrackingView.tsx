@@ -14,7 +14,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
-import { authFetch, logOut, signInWithGoogle } from '../lib/firebase';
+import { authFetch, formatFirebaseAuthError, logOut, signInWithGoogle } from '../lib/firebase';
 import {
   fetchCustomerOrders,
   fetchOrderItems,
@@ -467,7 +467,12 @@ export function OrderTrackingView({
           </div>
           <button
             type="button"
-            onClick={() => signInWithGoogle()}
+            onClick={() => {
+              setOrdersError('');
+              signInWithGoogle().catch((err) => {
+                setOrdersError(formatFirebaseAuthError(err).message);
+              });
+            }}
             className="pink-btn-primary px-6 py-3 rounded-full text-sm font-medium"
           >
             Sign in with Google

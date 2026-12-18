@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type ChangeEvent, type FormE
 import {
   BarChart3,
   CheckCircle2,
+  Copy,
   CreditCard,
   Download,
   ExternalLink,
@@ -24,7 +25,16 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
-import { authFetch, logOut, signInWithGoogle } from '../lib/firebase';
+import {
+  authFetch,
+  consumeRedirectSignInResult,
+  FIREBASE_PROJECT_ID,
+  formatFirebaseAuthError,
+  logOut,
+  signInWithGoogle,
+  signInWithGoogleRedirect,
+  type ParsedAuthError,
+} from '../lib/firebase';
 import {
   approveOrderPaymentAdmin,
   checkIsAdminRecord,
@@ -126,6 +136,9 @@ export function AdminPortal({
   const [passcodeVerified, setPasscodeVerified] = useState(false);
   const [passcodeInput, setPasscodeInput] = useState('');
   const [authError, setAuthError] = useState('');
+  const [signingIn, setSigningIn] = useState(false);
+  const [signInIssue, setSignInIssue] = useState<ParsedAuthError | null>(null);
+  const [copiedHost, setCopiedHost] = useState(false);
 
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -184,16 +197,31 @@ export function AdminPortal({
   }, [settings]);
 
   useEffect(() => {
+    consumeRedirectSignInResult().catch((err) => {
+      setSignInIssue(formatFirebaseAuthError(err));
+    });
+  }, []);
+
+  useEffect(() => {
     let active = true;
     async function verifyAccess() {
       setCheckingRole(true);
       setAuthError('');
       try {
-        const cfgResp = await fetch('/api/paymongo/config-status');
-        const cfg = await cfgResp.json();
+        let isPasscodeConfigured = false;
+        try {
+          const cfgResp = await fetch('/api/paymongo/config-status');
+          const contentType = cfgResp.headers.get('content-type') || '';
+          if (cfgResp.ok && contentType.includes('application/json')) {
+            const cfg = await cfgResp.json();
+            isPasscodeConfigured = Boolean(cfg?.adminPasscodeConfigured);
+          }
+        } catch {
+          // Backend config check unavailable; keep Firebase Auth admin verification active
+        }
         if (active) {
-          setPasscodeRequired(Boolean(cfg?.adminPasscodeConfigured));
-          if (!cfg?.adminPasscodeConfigured) setPasscodeVerified(true);
+          setPasscodeRequired(isPasscodeConfigured);
+          if (!isPasscodeConfigured) setPasscodeVerified(true);
         }
 
         if (!user) {
@@ -201,7 +229,10 @@ export function AdminPortal({
           return;
         }
         const allowed = await checkIsAdminRecord(user.uid, user.email);
-        if (active) setIsAdmin(allowed);
+        if (active) {
+          setIsAdmin(allowed);
+          if (allowed) setSignInIssue(null);
+        }
       } catch (err) {
         console.error('Admin check error:', err);
         if (active) setIsAdmin(false);
@@ -214,6 +245,41 @@ export function AdminPortal({
       active = false;
     };
   }, [user]);
+
+  const handleAdminGoogleSignIn = async () => {
+    setSigningIn(true);
+    setSignInIssue(null);
+    setAuthError('');
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      setSignInIssue(formatFirebaseAuthError(err));
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleAdminGoogleRedirectSignIn = async () => {
+    setSigningIn(true);
+    setSignInIssue(null);
+    setAuthError('');
+    try {
+      await signInWithGoogleRedirect();
+    } catch (err) {
+      setSignInIssue(formatFirebaseAuthError(err));
+      setSigningIn(false);
+    }
+  };
+
+  const handleCopyHostname = async (hostname: string) => {
+    try {
+      await navigator.clipboard.writeText(hostname);
+      setCopiedHost(true);
+      setTimeout(() => setCopiedHost(false), 2000);
+    } catch {
+      // Clipboard write unavailable
+    }
+  };
 
   const loadAdminData = useCallback(async () => {
     if (!user || !isAdmin || (passcodeRequired && !passcodeVerified)) return;
@@ -779,25 +845,80 @@ export function AdminPortal({
               </p>
               <button
                 type="button"
-                onClick={() => signInWithGoogle()}
-                className="w-full py-3.5 px-6 rounded-full pink-btn-primary text-sm font-medium flex items-center justify-center gap-2"
+                disabled={signingIn}
+                onClick={handleAdminGoogleSignIn}
+                className="w-full py-3.5 px-6 rounded-full pink-btn-primary text-sm font-medium flex items-center justify-center gap-2 disabled:opacity-60"
               >
                 <Lock className="w-4 h-4" />
-                <span>Sign in with Admin Google Account</span>
+                <span>{signingIn ? 'Opening Google Sign-In...' : 'Sign in with Admin Google Account'}</span>
               </button>
+
+              {signInIssue && (
+                <div className="p-4 rounded-2xl bg-red-50 border border-red-200 text-xs text-red-800 space-y-2.5 leading-relaxed">
+                  <p className="font-semibold">Sign-in could not be completed</p>
+                  <p>{signInIssue.message}</p>
+                  {signInIssue.needsAuthorizedDomain && signInIssue.hostname && (
+                    <div className="space-y-2 pt-1">
+                      <div className="flex items-center justify-between gap-2 bg-white border border-red-200 rounded-xl px-3 py-2">
+                        <code className="text-[11px] font-mono text-[#29232A] truncate">
+                          {signInIssue.hostname}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyHostname(signInIssue.hostname)}
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#F43F78] shrink-0"
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>{copiedHost ? 'Copied!' : 'Copy'}</span>
+                        </button>
+                      </div>
+                      <a
+                        href={`https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/settings`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#F43F78] hover:underline"
+                      >
+                        <span>Open Firebase Authentication → Authorized Domains</span>
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </a>
+                    </div>
+                  )}
+                  {signInIssue.needsRedirectFallback && (
+                    <button
+                      type="button"
+                      disabled={signingIn}
+                      onClick={handleAdminGoogleRedirectSignIn}
+                      className="w-full py-2.5 px-4 rounded-full bg-white border border-red-200 text-xs font-semibold text-[#29232A] hover:bg-red-100/60"
+                    >
+                      Sign in via Redirect Instead
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           ) : !isAdmin ? (
             <div className="space-y-4">
-              <div className="p-4 rounded-2xl bg-red-50 border border-red-200 text-xs text-red-800 leading-relaxed">
-                The account <strong>{user.email}</strong> does not have administrator privileges.
+              <div className="p-4 rounded-2xl bg-red-50 border border-red-200 text-xs text-red-800 leading-relaxed space-y-1">
+                <p>
+                  The account <strong>{user.email}</strong> does not have administrator privileges.
+                </p>
+                <p className="text-[11px] text-red-700">
+                  Please sign in with the authorized administrator account (<strong>ysellemae106@gmail.com</strong>).
+                </p>
               </div>
+              {signInIssue && (
+                <div className="p-3.5 rounded-2xl bg-red-50 border border-red-200 text-xs text-red-800 leading-relaxed">
+                  {signInIssue.message}
+                </div>
+              )}
               <div className="flex gap-3">
                 <button
                   type="button"
-                  onClick={() => signInWithGoogle()}
-                  className="flex-1 py-2.5 px-4 rounded-full pink-btn-primary text-xs font-medium"
+                  disabled={signingIn}
+                  onClick={handleAdminGoogleSignIn}
+                  className="flex-1 py-2.5 px-4 rounded-full pink-btn-primary text-xs font-medium disabled:opacity-60"
                 >
-                  Switch Google Account
+                  {signingIn ? 'Switching...' : 'Switch Google Account'}
                 </button>
                 <button
                   type="button"
